@@ -7,6 +7,10 @@
 (define-constant err-early-withdrawal (err u105))
 (define-constant err-invalid-amount (err u106))
 
+(define-constant err-invalid-buddy (err u107))
+(define-constant err-boost-active (err u108))
+(define-constant err-not-authorized (err u109))
+
 (define-data-var challenge-fee uint u10000)
 (define-data-var penalty-rate uint u20)
 (define-data-var min-deposit uint u1000000)
@@ -235,4 +239,84 @@
     min-deposit: (var-get min-deposit),
     owner: contract-owner
   }
+)
+
+
+(define-map buddy-relationships
+  { participant: principal }
+  { buddy: (optional principal), buddy-approved: bool }
+)
+
+(define-map active-boosts
+  { participant: principal }
+  { boosted-by: principal, expires-block: uint }
+)
+
+(define-public (nominate-buddy (buddy-principal principal))
+  (let (
+    (participant tx-sender)
+  )
+    (asserts! (not (is-eq participant buddy-principal)) err-invalid-buddy)
+    (asserts! (is-some (map-get? challenges { participant: participant })) err-not-found)
+    
+    (map-set buddy-relationships
+      { participant: participant }
+      { buddy: (some buddy-principal), buddy-approved: false }
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (approve-buddy-role (participant-principal principal))
+  (let (
+    (buddy tx-sender)
+    (relationship (unwrap! (map-get? buddy-relationships { participant: participant-principal }) err-not-found))
+  )
+    (asserts! (is-eq (unwrap! (get buddy relationship) err-invalid-buddy) buddy) err-not-authorized)
+    
+    (map-set buddy-relationships
+      { participant: participant-principal }
+      (merge relationship { buddy-approved: true })
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (buddy-boost (participant-principal principal) (duration-blocks uint))
+  (let (
+    (buddy tx-sender)
+    (current-block stacks-block-height)
+    (relationship (unwrap! (map-get? buddy-relationships { participant: participant-principal }) err-not-found))
+  )
+    (asserts! (get buddy-approved relationship) err-not-authorized)
+    (asserts! (is-eq (unwrap! (get buddy relationship) err-invalid-buddy) buddy) err-not-authorized)
+    (asserts! (is-none (map-get? active-boosts { participant: participant-principal })) err-boost-active)
+    (asserts! (> duration-blocks u0) err-invalid-amount)
+    (asserts! (<= duration-blocks u1008) err-invalid-amount)
+    
+    (map-set active-boosts
+      { participant: participant-principal }
+      { boosted-by: buddy, expires-block: (+ current-block duration-blocks) }
+    )
+    
+    (ok (+ current-block duration-blocks))
+  )
+)
+
+(define-read-only (get-buddy-status (participant principal))
+  (let (
+    (relationship (map-get? buddy-relationships { participant: participant }))
+    (active-boost (map-get? active-boosts { participant: participant }))
+  )
+    {
+      buddy-relationship: relationship,
+      active-boost: active-boost,
+      is-boost-active: (and 
+        (is-some active-boost)
+        (> (get expires-block (unwrap-panic active-boost)) stacks-block-height)
+      )
+    }
+  )
 )
