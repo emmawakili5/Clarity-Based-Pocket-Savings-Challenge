@@ -11,6 +11,9 @@
 (define-constant err-boost-active (err u108))
 (define-constant err-not-authorized (err u109))
 
+(define-constant max-streak-bonus u50)
+(define-constant streak-threshold u7)
+
 (define-data-var challenge-fee uint u10000)
 (define-data-var penalty-rate uint u20)
 (define-data-var min-deposit uint u1000000)
@@ -318,5 +321,77 @@
         (> (get expires-block (unwrap-panic active-boost)) stacks-block-height)
       )
     }
+  )
+)
+
+
+(define-map participant-streaks
+  { participant: principal }
+  {
+    current-streak: uint,
+    longest-streak: uint,
+    last-streak-block: uint,
+    bonus-earned: uint
+  }
+)
+
+(define-read-only (get-streak-data (participant principal))
+  (default-to 
+    { current-streak: u0, longest-streak: u0, last-streak-block: u0, bonus-earned: u0 }
+    (map-get? participant-streaks { participant: participant })
+  )
+)
+
+(define-read-only (calculate-streak-bonus (participant principal))
+  (let (
+    (streak-data (get-streak-data participant))
+    (current-streak (get current-streak streak-data))
+  )
+    (if (>= current-streak streak-threshold)
+      (if (>= max-streak-bonus (/ (* current-streak u5) u1))
+        max-streak-bonus
+       (/ (* current-streak u5) u1))
+      u0
+    )
+  )
+)
+
+(define-private (update-streak (participant principal) (current-block uint))
+  (let (
+    (challenge-data (unwrap-panic (map-get? challenges { participant: participant })))
+    (streak-data (get-streak-data participant))
+    (frequency (get frequency challenge-data))
+    (last-block (get last-streak-block streak-data))
+    (expected-next (+ last-block frequency))
+    (is-on-time (<= current-block (+ expected-next (/ frequency u4))))
+    (new-streak (if (and (> last-block u0) is-on-time)
+                   (+ (get current-streak streak-data) u1)
+                   u1))
+    (new-longest (if (> new-streak (get longest-streak streak-data))
+                    new-streak
+                    (get longest-streak streak-data)))
+  )
+    (map-set participant-streaks
+      { participant: participant }
+      {
+        current-streak: new-streak,
+        longest-streak: new-longest,
+        last-streak-block: current-block,
+        bonus-earned: (+ (get bonus-earned streak-data) (calculate-streak-bonus participant))
+      }
+    )
+    new-streak
+  )
+)
+
+(define-public (get-streak-adjusted-penalty (participant principal) (base-penalty uint))
+  (let (
+    (streak-bonus (calculate-streak-bonus participant))
+    (adjusted-rate (if (> streak-bonus u0)
+                     (let ((reduced-rate (- (var-get penalty-rate) streak-bonus)))
+                       (if (> reduced-rate u5) reduced-rate u5))
+                     (var-get penalty-rate)))
+  )
+    (ok (/ (* base-penalty adjusted-rate) (var-get penalty-rate)))
   )
 )
