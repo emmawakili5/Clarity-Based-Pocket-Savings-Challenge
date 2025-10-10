@@ -14,6 +14,14 @@
 (define-constant max-streak-bonus u50)
 (define-constant streak-threshold u7)
 
+(define-constant milestone-25 u25)
+(define-constant milestone-50 u50)
+(define-constant milestone-75 u75)
+(define-constant milestone-100 u100)
+(define-constant reward-percentage u5)
+
+(define-data-var reward-pool-balance uint u0)
+
 (define-data-var challenge-fee uint u10000)
 (define-data-var penalty-rate uint u20)
 (define-data-var min-deposit uint u1000000)
@@ -393,5 +401,97 @@
                      (var-get penalty-rate)))
   )
     (ok (/ (* base-penalty adjusted-rate) (var-get penalty-rate)))
+  )
+)
+
+
+(define-map milestone-claims
+  { participant: principal }
+  {
+    claimed-25: bool,
+    claimed-50: bool,
+    claimed-75: bool,
+    claimed-100: bool
+  }
+)
+
+(define-read-only (get-reward-pool-balance)
+  (var-get reward-pool-balance)
+)
+
+(define-read-only (get-milestone-status (participant principal))
+  (default-to
+    { claimed-25: false, claimed-50: false, claimed-75: false, claimed-100: false }
+    (map-get? milestone-claims { participant: participant })
+  )
+)
+
+(define-private (calculate-milestone-reward (target-amount uint))
+  (/ (* target-amount reward-percentage) u100)
+)
+
+(define-read-only (check-eligible-milestone (participant principal))
+  (match (map-get? challenges { participant: participant })
+    challenge-data
+    (let (
+      (progress-pct (/ (* (get total-saved challenge-data) u100) (get target-amount challenge-data)))
+      (claims (get-milestone-status participant))
+    )
+      (if (and (>= progress-pct milestone-100) (not (get claimed-100 claims)))
+        (some milestone-100)
+        (if (and (>= progress-pct milestone-75) (not (get claimed-75 claims)))
+          (some milestone-75)
+          (if (and (>= progress-pct milestone-50) (not (get claimed-50 claims)))
+            (some milestone-50)
+            (if (and (>= progress-pct milestone-25) (not (get claimed-25 claims)))
+              (some milestone-25)
+              none
+            )
+          )
+        )
+      )
+    )
+    none
+  )
+)
+
+(define-public (claim-milestone-reward)
+  (let (
+    (participant tx-sender)
+    (eligible-milestone (unwrap! (check-eligible-milestone participant) err-not-found))
+    (challenge-data (unwrap! (map-get? challenges { participant: participant }) err-not-found))
+    (reward-amount (calculate-milestone-reward (get target-amount challenge-data)))
+    (claims (get-milestone-status participant))
+    (pool-balance (var-get reward-pool-balance))
+  )
+    (asserts! (get is-active challenge-data) err-challenge-not-active)
+    (asserts! (>= pool-balance reward-amount) err-insufficient-balance)
+    
+    (var-set reward-pool-balance (- pool-balance reward-amount))
+    
+    (map-set milestone-claims
+      { participant: participant }
+      (if (is-eq eligible-milestone milestone-100)
+        (merge claims { claimed-100: true })
+        (if (is-eq eligible-milestone milestone-75)
+          (merge claims { claimed-75: true })
+          (if (is-eq eligible-milestone milestone-50)
+            (merge claims { claimed-50: true })
+            (merge claims { claimed-25: true })
+          )
+        )
+      )
+    )
+    
+    (try! (as-contract (stx-transfer? reward-amount tx-sender participant)))
+    (ok reward-amount)
+  )
+)
+
+(define-public (fund-reward-pool (amount uint))
+  (begin
+    (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+    (var-set reward-pool-balance (+ (var-get reward-pool-balance) amount))
+    (ok (var-get reward-pool-balance))
   )
 )
