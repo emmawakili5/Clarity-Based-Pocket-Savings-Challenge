@@ -495,3 +495,109 @@
     (ok (var-get reward-pool-balance))
   )
 )
+
+
+(define-map participant-lifetime-stats
+  { participant: principal }
+  {
+    total-saved-all-time: uint,
+    challenges-completed: uint,
+    last-updated-block: uint
+  }
+)
+
+(define-map participant-leaderboard-rank
+  { participant: principal }
+  { rank: uint, total-saved: uint, completed-challenges: uint }
+)
+
+(define-data-var top-saver principal tx-sender)
+(define-data-var top-saver-amount uint u0)
+(define-data-var total-leaderboard-participants uint u0)
+
+(define-read-only (get-lifetime-stats (participant principal))
+  (default-to
+    { total-saved-all-time: u0, challenges-completed: u0, last-updated-block: u0 }
+    (map-get? participant-lifetime-stats { participant: participant })
+  )
+)
+
+(define-public (record-completion-stats)
+  (let (
+    (participant tx-sender)
+    (current-block stacks-block-height)
+    (challenge-data (unwrap! (map-get? challenges { participant: participant }) err-not-found))
+    (lifetime (get-lifetime-stats participant))
+    (new-total (+ (get total-saved-all-time lifetime) (get total-saved challenge-data)))
+  )
+    (asserts! (not (get is-active challenge-data)) err-challenge-not-active)
+    (asserts! (>= (get total-saved challenge-data) (get target-amount challenge-data)) err-invalid-amount)
+    
+    (map-set participant-lifetime-stats
+      { participant: participant }
+      {
+        total-saved-all-time: new-total,
+        challenges-completed: (+ (get challenges-completed lifetime) u1),
+        last-updated-block: current-block
+      }
+    )
+    
+    (if (> new-total (var-get top-saver-amount))
+      (begin
+        (var-set top-saver participant)
+        (var-set top-saver-amount new-total)
+        true
+      )
+      true
+    )
+    
+    (ok new-total)
+  )
+)
+
+(define-public (update-leaderboard-position)
+  (let (
+    (participant tx-sender)
+    (stats (get-lifetime-stats participant))
+    (total-saved (get total-saved-all-time stats))
+    (completed (get challenges-completed stats))
+    (current-rank-data (map-get? participant-leaderboard-rank { participant: participant }))
+  )
+    (asserts! (> total-saved u0) err-invalid-amount)
+    
+    (map-set participant-leaderboard-rank
+      { participant: participant }
+      { rank: u0, total-saved: total-saved, completed-challenges: completed }
+    )
+    
+    (if (is-none current-rank-data)
+      (var-set total-leaderboard-participants (+ (var-get total-leaderboard-participants) u1))
+      true
+    )
+    
+    (ok total-saved)
+  )
+)
+
+(define-read-only (get-top-saver)
+  {
+    participant: (var-get top-saver),
+    total-saved: (var-get top-saver-amount)
+  }
+)
+
+(define-read-only (get-participant-stats (participant principal))
+  (match (map-get? participant-leaderboard-rank { participant: participant })
+    rank-data
+    (some {
+      total-saved: (get total-saved rank-data),
+      completed-challenges: (get completed-challenges rank-data),
+      lifetime-stats: (get-lifetime-stats participant)
+    })
+    none
+  )
+)
+
+(define-read-only (get-total-participants)
+  (var-get total-leaderboard-participants)
+)
